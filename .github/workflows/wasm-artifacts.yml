@@ -1,0 +1,90 @@
+name: Wasm prebuilt artifacts
+
+on:
+  workflow_call:
+    inputs:
+      target_branch:
+        description: Branch that receives the artifact_url/sha256 manifest updates
+        required: false
+        default: dev
+        type: string
+    outputs:
+      updated:
+        description: Whether any manifest was updated
+        value: ${{ jobs.publish.outputs.updated }}
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    name: Build and publish wasm artifacts
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: write
+    outputs:
+      updated: ${{ steps.publish.outputs.updated }}
+    steps:
+      - name: Checkout addon repository
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository }}
+          ref: ${{ github.ref }}
+          path: repo
+          fetch-depth: 0
+
+      - name: Checkout api WIT
+        uses: actions/checkout@v4
+        with:
+          repository: xfetch-cli/api
+          ref: main
+          path: api
+
+      - name: Checkout workflow tooling
+        uses: actions/checkout@v4
+        with:
+          repository: xfetch-cli/.github
+          ref: main
+          path: tooling
+
+      - name: Install Rust with wasm32-wasip1
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-wasip1
+
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            repo/target
+          key: wasm-${{ github.repository }}-${{ hashFiles('repo/**/Cargo.lock') }}
+          restore-keys: |
+            wasm-${{ github.repository }}-
+
+      - name: Install Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: stable
+
+      - name: Install clang and lld
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang lld
+
+      - name: Install componentize-py
+        run: |
+          python3 -m venv "$RUNNER_TEMP/componentize-py"
+          "$RUNNER_TEMP/componentize-py/bin/pip" install --no-cache-dir "componentize-py==0.25.0"
+          echo "$RUNNER_TEMP/componentize-py/bin" >> "$GITHUB_PATH"
+
+      - name: Publish artifacts
+        id: publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET_BRANCH: ${{ inputs.target_branch }}
+          REPO_SLUG: ${{ github.repository }}
+          REPO_DIR: ${{ github.workspace }}/repo
+        run: bash tooling/scripts/wasm-artifacts.sh
