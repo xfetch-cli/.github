@@ -27,7 +27,7 @@ jobs:
       updated: ${{ steps.publish.outputs.updated }}
     steps:
       - name: Checkout addon repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           repository: ${{ github.repository }}
           ref: ${{ github.ref }}
@@ -35,14 +35,14 @@ jobs:
           fetch-depth: 0
 
       - name: Checkout api WIT
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           repository: xfetch-cli/api
           ref: main
           path: api
 
       - name: Checkout workflow tooling
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           repository: xfetch-cli/.github
           ref: main
@@ -54,7 +54,7 @@ jobs:
           targets: wasm32-wasip1
 
       - name: Cache cargo
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             ~/.cargo/registry
@@ -65,9 +65,10 @@ jobs:
             wasm-${{ github.repository }}-
 
       - name: Install Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v7
         with:
           go-version: stable
+          cache: false
 
       - name: Install clang and lld
         run: |
