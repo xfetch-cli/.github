@@ -1,0 +1,201 @@
+name: Native prebuilt artifacts
+
+on:
+  workflow_call:
+    inputs:
+      target_branch:
+        description: Branch that receives the xfetch-artifacts.json updates
+        required: false
+        default: dev
+        type: string
+      tooling_ref:
+        description: Ref of xfetch-cli/.github that holds scripts/native-artifacts.sh
+        required: false
+        default: main
+        type: string
+    outputs:
+      updated:
+        description: Whether any sidecar was updated
+        value: ${{ jobs.finalize.outputs.updated }}
+
+permissions:
+  contents: write
+
+jobs:
+  plan:
+    name: Plan native artifacts
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      addons: ${{ steps.plan.outputs.addons }}
+      builds: ${{ steps.plan.outputs.builds }}
+      has_addons: ${{ steps.plan.outputs.has_addons }}
+    steps:
+      - name: Checkout addon repository
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ github.repository }}
+          ref: ${{ github.ref }}
+          path: repo
+          fetch-depth: 0
+
+      - name: Checkout workflow tooling
+        uses: actions/checkout@v7
+        with:
+          repository: xfetch-cli/.github
+          ref: ${{ inputs.tooling_ref }}
+          path: tooling
+
+      - name: Plan native addons
+        id: plan
+        env:
+          REPO_DIR: ${{ github.workspace }}/repo
+          REPO_SLUG: ${{ github.repository }}
+        run: bash tooling/scripts/native-artifacts.sh plan
+
+  release:
+    name: Release ${{ matrix.addon.name }}
+    needs: plan
+    if: needs.plan.outputs.has_addons == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    strategy:
+      fail-fast: false
+      matrix:
+        addon: ${{ fromJSON(needs.plan.outputs.addons) }}
+    steps:
+      - name: Checkout addon repository
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ github.repository }}
+          ref: ${{ github.ref }}
+          path: repo
+          fetch-depth: 0
+
+      - name: Checkout workflow tooling
+        uses: actions/checkout@v7
+        with:
+          repository: xfetch-cli/.github
+          ref: ${{ inputs.tooling_ref }}
+          path: tooling
+
+      - name: Ensure addon release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO_DIR: ${{ github.workspace }}/repo
+          REPO_SLUG: ${{ github.repository }}
+          ADDON_NAME: ${{ matrix.addon.name }}
+          ADDON_VERSION: ${{ matrix.addon.version }}
+          ADDON_TAG: ${{ matrix.addon.tag }}
+        run: bash tooling/scripts/native-artifacts.sh release
+
+  build:
+    name: ${{ matrix.build.name }} (${{ matrix.build.triple }})
+    needs: [plan, release]
+    if: needs.plan.outputs.has_addons == 'true'
+    runs-on: ${{ matrix.build.os }}
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    strategy:
+      fail-fast: false
+      max-parallel: 12
+      matrix:
+        build: ${{ fromJSON(needs.plan.outputs.builds) }}
+    steps:
+      - name: Checkout addon repository
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ github.repository }}
+          ref: ${{ github.ref }}
+          path: repo
+          fetch-depth: 0
+
+      - name: Checkout workflow tooling
+        uses: actions/checkout@v7
+        with:
+          repository: xfetch-cli/.github
+          ref: ${{ inputs.tooling_ref }}
+          path: tooling
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            repo/target
+          key: native-${{ runner.os }}-${{ runner.arch }}-${{ github.repository }}-${{ hashFiles('repo/**/Cargo.lock') }}
+          restore-keys: |
+            native-${{ runner.os }}-${{ runner.arch }}-${{ github.repository }}-
+
+      - name: Build and publish
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO_DIR: ${{ github.workspace }}/repo
+          REPO_SLUG: ${{ github.repository }}
+          ADDON_NAME: ${{ matrix.build.name }}
+          ADDON_TAG: ${{ matrix.build.tag }}
+          CRATE: ${{ matrix.build.crate }}
+          BINARY: ${{ matrix.build.binary }}
+          TRIPLE: ${{ matrix.build.triple }}
+          EXT: ${{ matrix.build.ext }}
+          ASSET: ${{ matrix.build.asset }}
+        run: bash tooling/scripts/native-artifacts.sh build
+
+      - name: Upload digest
+        uses: actions/upload-artifact@v7
+        with:
+          name: sha-${{ matrix.build.asset }}
+          path: ${{ runner.temp }}/native-artifacts/shas/${{ matrix.build.asset }}.sha
+          if-no-files-found: error
+
+  finalize:
+    name: Update artifact sidecars
+    needs: [plan, release, build]
+    if: always() && needs.plan.result == 'success' && needs.plan.outputs.has_addons == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    outputs:
+      updated: ${{ steps.finalize.outputs.updated }}
+    steps:
+      - name: Checkout addon repository
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ github.repository }}
+          ref: ${{ github.ref }}
+          path: repo
+          fetch-depth: 0
+
+      - name: Checkout workflow tooling
+        uses: actions/checkout@v7
+        with:
+          repository: xfetch-cli/.github
+          ref: ${{ inputs.tooling_ref }}
+          path: tooling
+
+      - name: Download digests
+        uses: actions/download-artifact@v8
+        continue-on-error: true
+        with:
+          pattern: sha-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/native-artifacts/shas
+
+      - name: Finalize artifact sidecars
+        id: finalize
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO_DIR: ${{ github.workspace }}/repo
+          REPO_SLUG: ${{ github.repository }}
+          TARGET_BRANCH: ${{ inputs.target_branch }}
+          ADDONS_JSON: ${{ needs.plan.outputs.addons }}
+        run: bash tooling/scripts/native-artifacts.sh finalize
