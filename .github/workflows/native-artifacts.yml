@@ -6,7 +6,7 @@ on:
       target_branch:
         description: Branch that receives the xfetch-artifacts.json updates
         required: false
-        default: dev
+        default: main
         type: string
       tooling_ref:
         description: Ref of xfetch-cli/.github that holds scripts/native-artifacts.sh
