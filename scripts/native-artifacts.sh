@@ -17,7 +17,7 @@ IFS=$'\n\t'
 
 REPO_DIR="${REPO_DIR:?REPO_DIR is required}"
 REPO_SLUG="${REPO_SLUG:?REPO_SLUG is required}"
-TARGET_BRANCH="${TARGET_BRANCH:-dev}"
+TARGET_BRANCH="${TARGET_BRANCH:-main}"
 BUILD_SHA="${BUILD_SHA:-$(git -C "$REPO_DIR" rev-parse HEAD)}"
 ACTION="${1:?usage: native-artifacts.sh plan|release|build|finalize}"
 TMP="${RUNNER_TEMP:-/tmp}/native-artifacts"
