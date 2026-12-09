@@ -10,8 +10,9 @@
 #   build     build one addon on one runner and upload the asset
 #   finalize  write asset URLs + digests back into the sidecars on TARGET_BRANCH
 #
-# Manifests are updated on TARGET_BRANCH, which is intentionally unprotected so
-# the bot can keep the dev branch ready for the normal dev -> main pull request.
+# Manifests are updated on TARGET_BRANCH. Protected branches such as main
+# receive the sidecar changes through a pull request opened by the bot; dev
+# keeps a direct push while validating the workflow.
 set -uo pipefail
 IFS=$'\n\t'
 
@@ -202,7 +203,10 @@ finalize() {
         echo "| --- | --- | --- |"
     } >> "$SUMMARY"
 
-    # Update the target branch, not the ref that triggered the run.
+    # Prepare a bot branch based on the target branch. Protected branches
+    # (main) receive the sidecar updates through a pull request; dev keeps the
+    # direct push used while validating the workflow.
+    local pr_branch="native-artifacts/sidecars"
     cd "$REPO_DIR" || {
         error "cannot enter $REPO_DIR"
         return 1
@@ -213,12 +217,10 @@ finalize() {
         error "failed to fetch $TARGET_BRANCH"
         return 1
     fi
-    if git show-ref --verify --quiet "refs/heads/$TARGET_BRANCH"; then
-        git checkout "$TARGET_BRANCH" || return 1
-    else
-        git checkout -b "$TARGET_BRANCH" "origin/$TARGET_BRANCH" || return 1
+    if ! git checkout -B "$pr_branch" "origin/$TARGET_BRANCH"; then
+        error "failed to check out $pr_branch from origin/$TARGET_BRANCH"
+        return 1
     fi
-    git reset --hard "origin/$TARGET_BRANCH" || return 1
 
     changed="$(ADDONS_JSON="$addons" PLATFORMS_JSON="$PLATFORMS_JSON" \
         SHAS_DIR="$SHAS_DIR" REPO_SLUG="$REPO_SLUG" REPO_DIR="$REPO_DIR" \
@@ -312,9 +314,35 @@ PY
         git add -- "${sidecars[@]}" 2>/dev/null || true
         if ! git diff --cached --quiet; then
             git commit -m "chore(native): publish prebuilt artifacts [native-artifacts]" || return 1
-            if ! git push origin "$TARGET_BRANCH"; then
-                error "failed to push $TARGET_BRANCH"
-                return 1
+
+            if [ "$TARGET_BRANCH" = "main" ]; then
+                if ! git push --force origin "HEAD:refs/heads/$pr_branch"; then
+                    error "failed to push $pr_branch"
+                    return 1
+                fi
+                local existing pr_url
+                existing="$(gh pr list --repo "$REPO_SLUG" --base main --head "$pr_branch" \
+                    --state open --json number --jq '.[0].number' 2>/dev/null || true)"
+                if [ -n "$existing" ]; then
+                    note "Updated existing sidecar PR #$existing."
+                    printf 'Sidecar PR: #%s (updated)\n' "$existing" >> "$SUMMARY"
+                else
+                    pr_url="$(gh pr create --repo "$REPO_SLUG" --base main --head "$pr_branch" \
+                        --title "chore(native): update prebuilt artifact sidecars" \
+                        --body "Automated sidecar update from the Native artifacts workflow.
+
+Merge this pull request to publish the prebuilt native artifacts on main.")" || {
+                        error "failed to open the sidecar pull request"
+                        return 1
+                    }
+                    note "Opened sidecar PR: $pr_url"
+                    printf 'Sidecar PR: %s\n' "$pr_url" >> "$SUMMARY"
+                fi
+            else
+                if ! git push origin "HEAD:$TARGET_BRANCH"; then
+                    error "failed to push $TARGET_BRANCH"
+                    return 1
+                fi
             fi
             echo "updated=1" >> "$GITHUB_OUTPUT"
             return 0
