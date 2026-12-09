@@ -38,11 +38,22 @@ warn() { echo "::warning::$*"; }
 note() { echo "$*"; }
 
 sha256_file() {
+    local line hash
     if command -v sha256sum >/dev/null 2>&1; then
-        sha256sum "$1" | awk '{print $1}'
+        line="$(sha256sum "$1")"
     else
-        shasum -a 256 "$1" | awk '{print $1}'
+        line="$(shasum -a 256 "$1")"
     fi
+    # MSYS/Git Bash prefixes the digest with a backslash for binary files.
+    hash="$(printf '%s\n' "$line" \
+        | sed -n 's/^[\\*]*\([0-9a-fA-F]\{64\}\).*/\1/p' \
+        | head -n1 \
+        | tr 'A-F' 'a-f')"
+    if [ "${#hash}" -ne 64 ]; then
+        error "failed to compute SHA-256 for $1"
+        return 1
+    fi
+    printf '%s\n' "$hash"
 }
 
 # Prints a compact JSON array of native addons found in REPO_DIR.
@@ -161,7 +172,10 @@ build() {
 
     asset_path="$TMP/$asset"
     cp "$binary_path" "$asset_path"
-    sha="$(sha256_file "$asset_path")"
+    if ! sha="$(sha256_file "$asset_path")"; then
+        error "$name: failed to hash $asset_path"
+        return 1
+    fi
     printf '%s  %s\n' "$sha" "$asset" > "$SHAS_DIR/${asset}.sha"
 
     if ! gh release upload "$tag" "$asset_path" --repo "$REPO_SLUG" --clobber; then
@@ -255,7 +269,11 @@ for addon in addons:
         if not sha_file.is_file():
             missing.append(asset)
             continue
-        sha = sha_file.read_text(encoding="utf-8").split()[0]
+        sha = sha_file.read_text(encoding="utf-8").split()[0].lstrip("\\*").lower()
+        if len(sha) != 64 or any(ch not in "0123456789abcdef" for ch in sha):
+            print(f"::error::invalid SHA-256 for {asset}", file=sys.stderr)
+            missing.append(asset)
+            continue
         artifacts[platform["triple"]] = {
             "url": (
                 f"https://github.com/{repo_slug}/releases/download/"
